@@ -7,6 +7,7 @@ if CARTE == "devkit_v1":
     PIN_BOUTON = 27
     PIN_MICRO = 34
     PIN_LED_BLEUE = 25
+    PIN_LED_ROUGE = 33
     PIN_BUZZER = 26
     PIN_SDA = 21
     PIN_SCL = 22
@@ -16,6 +17,7 @@ elif CARTE == "nano_esp32":
     PIN_BOUTON = 6      # D3
     PIN_MICRO = 1       # A0
     PIN_LED_BLEUE = 8   # D5
+    PIN_LED_ROUGE = 7   # D4
     PIN_BUZZER = 9      # D6
     PIN_SDA = 11       # A4
     PIN_SCL = 12       # A5

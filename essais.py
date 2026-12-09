@@ -5,7 +5,7 @@ import config
 
 
 # Choisir un seul essai, puis exécuter ce fichier sur l’ESP32.
-ESSAI = "dht"  # "dht", "micro", "bouton", "bleu", "buzzer" ou "lcd"
+ESSAI = "dht"  # "dht", "micro", "bouton", "bleu", "rouge", "buzzer" ou "lcd"
 
 
 if ESSAI == "dht":
@@ -57,6 +57,19 @@ elif ESSAI == "bleu":
         bleu.duty_u16(rapport_eteint)
         bleu.deinit()
         Pin(config.PIN_LED_BLEUE, Pin.OUT, value=int(config.LED_ACTIVE_BAS))
+
+elif ESSAI == "rouge":
+    rapport_eteint = 65535 if config.LED_ACTIVE_BAS else 0
+    rouge = PWM(Pin(config.PIN_LED_ROUGE), freq=1000, duty_u16=rapport_eteint)
+    try:
+        for niveau, rapport in ((0, 0), (50, 32768), (100, 65535)):
+            rouge.duty_u16(65535 - rapport if config.LED_ACTIVE_BAS else rapport)
+            print("Luminosite rouge :", niveau, "%")
+            sleep_ms(1500)
+    finally:
+        rouge.duty_u16(rapport_eteint)
+        rouge.deinit()
+        Pin(config.PIN_LED_ROUGE, Pin.OUT, value=int(config.LED_ACTIVE_BAS))
 
 elif ESSAI == "buzzer":
     buzzer = Pin(config.PIN_BUZZER, Pin.OUT, value=0)

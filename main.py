@@ -1,161 +1,183 @@
-from machine import Pin, ADC, PWM, RTC
-from time import sleep_ms, sleep_us, ticks_ms, ticks_diff, time, localtime
-from dht import DHT11
-import config
+# ==============================================================================
+# Station météorologique intelligente sur ESP32 (MicroPython)
+# Cours 420-314 — Programme principal modulaire
+# Chaque composant possède son propre fichier importé ici pour garder main.py court.
+# ==============================================================================
+
+from time import sleep_ms, ticks_ms, ticks_diff
+import dht11
+import micro
+import led
+import buzzer
+import bouton
+import horloge
 import lcd
 
 
-SEUIL_TEMP = 28
-SEUIL_HUM = 65
-# Valeurs de départ à ajuster avec les amplitudes imprimées par essais.py.
-SEUIL_BRUIT_MODERE = 2000
-SEUIL_BRUIT_FORT = 6000
+# ==============================================================================
+# SECTION 1 : CONSTANTES (broches, seuils, intervalles, paramètres Wi-Fi)
+# Provenance : valeurs reprises du profil "devkit_v1" de config.example.py et
+# des fichiers individuels du dépôt (canal rouge ajouté sur GPIO 33).
+# ==============================================================================
 
-dht11 = DHT11(Pin(config.PIN_DHT11))
-bouton = Pin(config.PIN_BOUTON, Pin.IN, Pin.PULL_DOWN)
-micro = ADC(Pin(config.PIN_MICRO), atten=ADC.ATTN_11DB)
-bleu_eteint = 65535 if config.LED_ACTIVE_BAS else 0
-bleu = PWM(Pin(config.PIN_LED_BLEUE), freq=1000, duty_u16=bleu_eteint)
-buzzer = Pin(config.PIN_BUZZER, Pin.OUT, value=0)
+# --- Broches GPIO de l'ESP32 ---
+PIN_DHT11 = 23       # Capteur DHT11 (dht11.py)
+PIN_BOUTON = 27      # Bouton-poussoir PULL_DOWN (bouton.py)
+PIN_MICRO = 34       # Capteur sonore analogique sur ADC1 (micro.py)
+PIN_LED_BLEUE = 25   # Canal bleu de la LED RGB en PWM (led.py)
+PIN_LED_ROUGE = 33   # Canal rouge ajouté pour le dégradé bleu -> violet -> rouge
+PIN_BUZZER = 26      # Buzzer actif (buzzer.py)
+PIN_SDA = 21         # Bus I2C SDA pour l'écran OLED (config.example.py)
+PIN_SCL = 22         # Bus I2C SCL pour l'écran OLED (config.example.py)
 
+# --- Paramètres écran OLED I2C ---
+UTILISER_OLED = True
+ADRESSE_OLED = 0x3C
 
-def regler_bleu(rapport):
-    if config.LED_ACTIVE_BAS:
-        rapport = 65535 - rapport
-    bleu.duty_u16(rapport)
+# --- Paramètres LED RGB (PWM) ---
+LED_ACTIVE_BAS = True  # True = anode commune sur 3V3 ; False = cathode commune
+FREQUENCE_PWM = 1000
+TEMP_LED_MIN = 0       # 0 °C -> Bleu
+TEMP_LED_MAX = 40      # 40 °C -> Rouge (violet à 20 °C)
 
+# --- Seuils d'alerte du buzzer ---
+SEUIL_TEMP = 28        # Sonne si température >= 28 °C
+SEUIL_HUM = 65         # Sonne si humidité > 65 %
 
-def synchroniser_date():
-    if config.WIFI_NOM == "":
-        return
+# --- Intervalles de temps (ticks_ms, sans long sleep bloquant) ---
+INTERVALLE_DHT_MS = 2000    # Lecture du DHT11 toutes les 2 secondes
+INTERVALLE_BRUIT_MS = 300   # Mesure du bruit toutes les 300 ms
+DELAI_REBOND_MS = 30        # Anti-rebond du bouton (30 ms)
+DELAI_WIFI_MS = 8000        # Attente maximale Wi-Fi au démarrage
 
-    wifi = None
-    try:
-        import network
-        import ntptime
+# --- Paramètres bruit et formule dB (estimés, capteur non calibré) ---
+NB_ECHANTILLONS_AMPLITUDE = 50
+NB_MESURES_MOYENNE = 4
+DELAI_ECHANTILLON_US = 400
+AMPLITUDE_REFERENCE = 500
+DB_REFERENCE = 40
+DB_MIN = 30
+DB_MAX = 100
 
-        wifi = network.WLAN(network.STA_IF)
-        wifi.active(True)
-        if not wifi.isconnected():
-            wifi.connect(config.WIFI_NOM, config.WIFI_MOT_DE_PASSE)
-        debut = ticks_ms()
-        while not wifi.isconnected() and ticks_diff(ticks_ms(), debut) < 8000:
-            sleep_ms(100)
-
-        if wifi.isconnected():
-            ntptime.settime()
-        else:
-            print("Wi-Fi indisponible. Vérifier la date de la RTC.")
-    except (OSError, ImportError):
-        print("Synchronisation impossible. Vérifier la date de la RTC.")
-    finally:
-        if wifi is not None:
-            wifi.active(False)
-
-
-def date_oled():
-    if RTC().datetime()[0] < 2026:
-        return "--/--/----"
-    annee, mois, jour = localtime(time() + config.UTC_LAVAL * 3600)[:3]
-    return "%02d/%02d/%04d" % (jour, mois, annee)
+# --- Paramètres Wi-Fi et fuseau horaire (AUCUN vrai mot de passe dans le code) ---
+WIFI_NOM = "Ayoub-Hamza"              # Mettre le nom de ton réseau Wi-Fi avant le téléversement
+WIFI_MOT_DE_PASSE = "12345678"     # Mettre le mot de passe Wi-Fi avant le téléversement
+DECALAGE_UTC = -5          # Heure normale de l'Est (Laval / Montréal : UTC-5)
 
 
-def mesurer_bruit():
-    minimum = maximum = micro.read_u16()
-    for _ in range(99):
-        sleep_us(400)
-        mesure = micro.read_u16()
-        minimum = min(minimum, mesure)
-        maximum = max(maximum, mesure)
-    return maximum - minimum
+# ==============================================================================
+# SECTION 2 : INITIALISATION DES MODULES MATÉRIELS
+# ==============================================================================
+capteur_dht = dht11.initialiser(PIN_DHT11)
+capteur_micro = micro.initialiser(PIN_MICRO)
+led_bleue, led_rouge = led.initialiser(PIN_LED_BLEUE, PIN_LED_ROUGE, FREQUENCE_PWM, LED_ACTIVE_BAS)
+sortie_buzzer = buzzer.initialiser(PIN_BUZZER)
+bouton.initialiser(PIN_BOUTON)
 
+
+# ==============================================================================
+# SECTION 3 : PROGRAMME PRINCIPAL (boucle non bloquante avec ticks_ms)
+# ==============================================================================
 
 def principal():
+    """Initialise l'OLED et la date, puis coordonne tous les modules."""
     oled = None
-    if config.UTILISER_OLED:
+    if UTILISER_OLED:
         try:
-            oled = lcd.initialiser()
+            oled = lcd.initialiser(PIN_SDA, PIN_SCL, ADRESSE_OLED)
         except (OSError, ImportError) as erreur:
             print("Erreur OLED :", erreur)
-        if oled is not None:
-            lcd.afficher(oled, ("STATION METEO", "DEMARRAGE"))
-        else:
-            print("OLED indisponible. Affichage dans la console.")
-    synchroniser_date()
-    sleep_ms(2000)  # Laisser le DHT11 se stabiliser après la mise sous tension.
 
-    silencieux = False
-    etat_bouton = 0
-    derniere_lecture = bouton.value()
-    debut_etat = ticks_ms()
-    derniere_mesure_dht = None
-    dernier_bruit = None
-    derniere_page = None
+        if oled is not None:
+            lcd.afficher(oled, ("STATION METEO", "DEMARRAGE..."))
+        else:
+            print("OLED introuvable. Affichage dans la console.")
+
+    wifi_ok = horloge.synchroniser_date(WIFI_NOM, WIFI_MOT_DE_PASSE, DELAI_WIFI_MS)
+    if not wifi_ok and oled is not None:
+        lcd.afficher(oled, ("STATION METEO", "WIFI INDISPO", "DATE NON REGLEE", "PATIENTE..."))
+
+    maintenant = ticks_ms()
+    derniere_mesure_dht = maintenant
+    dernier_bruit = maintenant
+
+    dht_pret = False
     mesures_valides = False
     alerte = False
+    temperature = 0
+    humidite = 0
+    bruit_db = DB_MIN
+    derniere_page = None
 
     while True:
         maintenant = ticks_ms()
 
-        # Confirmer un niveau stable pendant 30 ms avant de changer de mode.
-        lecture = bouton.value()
-        if lecture != derniere_lecture:
-            derniere_lecture = lecture
-            debut_etat = maintenant
-        if lecture != etat_bouton and ticks_diff(maintenant, debut_etat) >= 30:
-            etat_bouton = lecture
-            if etat_bouton == 1:
-                silencieux = not silencieux
+        # 1) Bouton-poussoir (bascule entre mode normal et mode silencieux)
+        silencieux = bouton.lire_mode_silencieux(maintenant, DELAI_REBOND_MS)
 
-        if derniere_mesure_dht is None or ticks_diff(maintenant, derniere_mesure_dht) >= 2000:
+        # 2) Capteur DHT11 toutes les 2 secondes (sans bloquer)
+        if ticks_diff(maintenant, derniere_mesure_dht) >= INTERVALLE_DHT_MS:
             derniere_mesure_dht = maintenant
-            try:
-                dht11.measure()
-            except Exception:  # Absence de réponse ou erreur de contrôle de la mesure.
+            dht_pret = True
+            resultat = dht11.lire(capteur_dht)
+
+            if resultat is None:
                 mesures_valides = False
                 alerte = False
-                print("Erreur DHT11. Nouvel essai dans 2 secondes.")
+                led.eteindre(led_bleue, led_rouge, LED_ACTIVE_BAS)
+                print("Erreur DHT11. Nouvel essai automatique dans 2 secondes.")
             else:
-                temperature = dht11.temperature()
-                humidite = dht11.humidity()
+                temperature, humidite = resultat
                 mesures_valides = True
-                alerte = temperature >= SEUIL_TEMP or humidite > SEUIL_HUM
-                print("Température :", temperature, "C | Humidité :", humidite, "%")
+                alerte = buzzer.est_en_alerte(temperature, humidite, SEUIL_TEMP, SEUIL_HUM)
+                led.mettre_a_jour_temperature(
+                    led_bleue, led_rouge, temperature,
+                    TEMP_LED_MIN, TEMP_LED_MAX, LED_ACTIVE_BAS
+                )
+                print("Temp :", temperature, "C | Hum :", humidite, "% | Bruit :", bruit_db, "dB (estim.)")
 
-        buzzer_actif = alerte and not silencieux
-        buzzer.value(int(buzzer_actif))
+        # 3) Commande du buzzer selon les seuils et le mode silencieux
+        buzzer_actif = alerte and (not silencieux)
+        buzzer.commander(sortie_buzzer, buzzer_actif)
 
+        # 4) Mesure du bruit en dB (suspendue pendant que le buzzer sonne)
         if buzzer_actif:
-            # Garder la dernière luminosité et attendre 150 ms après le buzzer.
             dernier_bruit = maintenant
-        elif dernier_bruit is None or ticks_diff(maintenant, dernier_bruit) >= 150:
+        elif ticks_diff(maintenant, dernier_bruit) >= INTERVALLE_BRUIT_MS:
             dernier_bruit = maintenant
-            amplitude = mesurer_bruit()
-            if amplitude >= SEUIL_BRUIT_FORT:
-                regler_bleu(65535)
-            elif amplitude >= SEUIL_BRUIT_MODERE:
-                regler_bleu(32768)
-            else:
-                regler_bleu(0)
+            bruit_db = micro.mesurer_bruit_db(
+                capteur_micro,
+                NB_ECHANTILLONS_AMPLITUDE,
+                NB_MESURES_MOYENNE,
+                DELAI_ECHANTILLON_US,
+                AMPLITUDE_REFERENCE,
+                DB_REFERENCE,
+                DB_MIN,
+                DB_MAX
+            )
 
-        mode = "SILENCE" if silencieux else "NORMAL"
+        # 5) Mise à jour de l'écran OLED uniquement si le texte change
         if alerte:
-            mode = "SIL ALERTE" if silencieux else "ALERTE"
-
-        if mesures_valides:
-            ligne_temp = "TEMP: %d C" % temperature
-            ligne_hum = "HUM : %d %%" % humidite
+            mode_texte = "SIL ALERTE" if silencieux else "ALERTE"
         else:
-            ligne_temp = "ERREUR DHT11"
-            ligne_hum = "NOUVEL ESSAI"
+            mode_texte = "SILENCE" if silencieux else "NORMAL"
 
-        page = ("DATE " + date_oled(), ligne_temp, ligne_hum, "MODE: " + mode)
-        if page != derniere_page:
-            if oled is not None:
-                lcd.afficher(oled, page)
-            else:
-                print(" | ".join(page))
-            derniere_page = page
+        if dht_pret or wifi_ok:
+            page = lcd.construire_page(
+                horloge.formater_date(DECALAGE_UTC),
+                dht_pret,
+                mesures_valides,
+                temperature,
+                humidite,
+                bruit_db,
+                mode_texte
+            )
+            if page != derniere_page:
+                if oled is not None:
+                    lcd.afficher(oled, page)
+                else:
+                    print(" | ".join(page))
+                derniere_page = page
 
         sleep_ms(10)
 
@@ -164,5 +186,5 @@ if __name__ == "__main__":
     try:
         principal()
     finally:
-        buzzer.value(0)
-        regler_bleu(0)
+        buzzer.commander(sortie_buzzer, False)
+        led.eteindre(led_bleue, led_rouge, LED_ACTIVE_BAS)
