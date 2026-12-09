@@ -1,57 +1,140 @@
-Station météo intérieure sur ESP32
-Projet final du cours 420-314 — Automne 2026. La station mesure la température, l’humidité et le bruit ambiant. L’écran OLED affiche la date, les mesures du DHT11 et le mode courant. La LED bleue réagit au bruit et le bouton permet de couper l’alerte sonore.
-Fonctionnement
-- Le DHT11 fournit une mesure toutes les deux secondes. Le buzzer se déclenche à partir de 28 °C ou lorsque l’humidité dépasse 65 %.
-- Le microphone fournit une amplitude relative en unités ADC. La LED bleue passe de 0 % à 50 % ou 100 % selon deux seuils définis dans main.py. Les lectures du microphone sont suspendues pendant que le buzzer sonne.
-- Le bouton bascule entre le mode normal et le mode silencieux. En mode silencieux, l’alerte reste visible sur l’écran et le buzzer reste éteint.
-- Si le DHT11 renvoie une erreur, la station affiche ERREUR DHT11 et réessaie automatiquement.
-Matériel et câblage
-Le montage utilise un ESP32 avec MicroPython, une breadboard, des fils Dupont, un DHT11, un microphone analogique, un bouton, une LED RGB Keyestudio, un buzzer actif et un écran OLED I²C SSD1306 de 128 × 32 pixels. L’OLED est le composant nouveau du livrable 2.
-Signal	Variable dans config.py	ESP32 DevKit V1	Arduino Nano ESP32
-DHT11 S	PIN_DHT11	D23 / GPIO 23	D2 / GPIO 5
-Bouton S	PIN_BOUTON	D27 / GPIO 27	D3 / GPIO 6
-Microphone S	PIN_MICRO	D34 / GPIO 34	A0 / GPIO 1
-LED RGB B	PIN_LED_BLEUE	D25 / GPIO 25	D5 / GPIO 8
-Buzzer S	PIN_BUZZER	D26 / GPIO 26	D6 / GPIO 9
-OLED SDA	PIN_SDA	D21 / GPIO 21	A4 / GPIO 11
-OLED SCK ou SCL	PIN_SCL	D22 / GPIO 22	A5 / GPIO 12
+# Station météorologique intelligente sur ESP32 (MicroPython)
 
+Projet final du cours **420-314 — Automne 2026** (niveau cégep).  
+La station mesure en continu la **température**, l'**humidité** et le **niveau sonore estimé (dB)** d'une pièce, affiche ces données avec la **date** et le **mode** sur un écran OLED I²C, adapte la couleur d'une **LED RGB** selon la température et déclenche un **buzzer** lorsque les seuils d'alerte sont dépassés.
 
-Le profil Nano reprend le brochage prévu dans le livrable 1. Vérifiez qu’il correspond au câblage de cette carte. Les valeurs numériques dans config.py sont les numéros GPIO utilisés par MicroPython. Brochage officiel de l’Arduino Nano ESP32
-- OLED. Branchez VCC sur 3V3 et GND à la masse commune. À l’initialisation, le pilote cherche l’adresse I²C 0x3C par défaut.
-- Bouton, micro, buzzer et DHT11. Pour le câblage direct retenu ici, branchez V sur 3V3, G sur GND et S sur la broche du tableau. Vérifiez la stabilité du DHT11 à 3,3 V, car la fiche du module Keyestudio KS0034 spécifie 5 V. Si vous alimentez ce DHT11 en 5 V, son signal doit passer par un convertisseur de niveau bidirectionnel avant le GPIO. Fiche du DHT11 KS0034
-- LED RGB à deux fils. Branchez V sur 3V3 et B sur le GPIO indiqué. Laissez R et G libres. Ici, G désigne la couleur verte. Gardez LED_ACTIVE_BAS = True pour ce branchement.
-- Débranchez l’USB avant de modifier un fil.
-Installer sur sa carte
-1. Ouvrez le dossier du dépôt dans VS Code. Dans le terminal du Mac, créez votre copie de configuration.
-   cp -n config.example.py config.py
-2. Ouvrez config.py et choisissez CARTE = "devkit_v1" ou CARTE = "nano_esp32". Si votre montage utilise d’autres broches, changez les GPIO dans votre profil local.
-3. Dans Pymakr, copiez config.py, main.py, essais.py, lcd.py et ssd1306.py à la racine de l’ESP32. Faites ce transfert sur chaque carte avec sa propre copie de config.py.
-4. Redémarrez l’ESP32 pour lancer main.py. À l’apparition de la console Pymakr, la station affiche les mesures ou un message d’erreur si un composant est indisponible.
-Le Wi-Fi est facultatif. Pour synchroniser la date, remplissez WIFI_NOM et WIFI_MOT_DE_PASSE dans votre config.py local. Si l’horloge est encore à sa valeur initiale, la station affiche --/--/----.
-Essais séparés — Livrable 2
-Dans essais.py, choisissez la valeur d’`ESSAI`, enregistrez le fichier et transférez la version modifiée vers l’ESP32. Si main.py tourne, pressez Control + C dans Pymakr pour retrouver l’invite >>>, puis exécutez la commande suivante.
+---
+
+## 1. Liste des composants
+
+| Composant | Quantité | Rôle dans le projet |
+| :--- | :---: | :--- |
+| Arduino Nano ESP32 (profil `nano_esp32`) | 1 | Microcontrôleur principal (MicroPython, Wi-Fi NTP, ADC1, PWM, I²C) |
+| Capteur DHT11 (ex. Keyestudio KS0034) | 1 | Mesure de température (°C) et d'humidité (%) |
+| Capteur sonore analogique (microphone) | 1 | Mesure du bruit ambiant sur entrée ADC1 (estimation en dB) |
+| Écran OLED I²C SSD1306 (128 × 32 pixels) | 1 | Affiche la date, la température, l'humidité, les dB estimés et le mode |
+| LED RGB Keyestudio (anode commune) | 1 | Dégradé progressif PWM : bleu (0 °C) → violet (20 °C) → rouge (40 °C) |
+| Buzzer actif | 1 | Alerte sonore si température ≥ 28 °C ou humidité > 65 % |
+| Bouton-poussoir | 1 | Alterne entre le mode normal et le mode silencieux (anti-rebond logiciel) |
+| Breadboard, fils Dupont et résistances (220 Ω au besoin) | — | Câblage et protection des DEL si non intégrée au module |
+
+---
+
+## 2. Tableau des branchements (correspondant au code final)
+
+Le profil actif est `nano_esp32` dans `config.py`. Les étiquettes D/A servent au câblage et MicroPython utilise les numéros GPIO.
+
+| Composant | Broche du Nano | GPIO |
+| --- | --- | ---: |
+| DHT11, signal | D2 | 5 |
+| Bouton, signal | D3 | 6 |
+| Micro, sortie analogique | A0 | 1 |
+| DEL RGB, rouge | D4 | 7 |
+| DEL RGB, bleu | D5 | 8 |
+| Buzzer, signal | D6 | 9 |
+| OLED, SDA | A4 | 11 |
+| OLED, SCL | A5 | 12 |
+
+Branche l’OLED sur `3V3` et `GND`. Relie les masses des modules à `GND`. Les signaux reliés au Nano doivent rester à 3,3 V maximum. Si ton module DHT11 exige une alimentation à 5 V, utilise un convertisseur de niveau pour son signal. Pour la DEL RGB à anode commune, relie l’anode à `3V3`, ajoute une résistance de 220 à 330 Ω sur chaque canal si elle n’est pas intégrée et laisse le canal vert libre. Un bouton nu se branche entre `3V3` et D3.
+
+---
+
+## 3. Fichiers du projet
+
+| Fichier | Rôle | À copier sur l'ESP32 ? |
+| :--- | :--- | :---: |
+| `main.py` | Programme principal qui assemble tous les modules (constantes et boucle `ticks_ms`) | **Oui (obligatoire)** |
+| `dht11.py` | Fonctions de lecture du capteur DHT11 | **Oui (obligatoire)** |
+| `micro.py` | Mesure RMS et conversion en dBFS ou dB SPL estimés | **Oui (obligatoire)** |
+| `led.py` | Fonctions PWM de la LED RGB (dégradé bleu → violet → rouge) | **Oui (obligatoire)** |
+| `buzzer.py` | Fonctions de commande et seuils du buzzer actif | **Oui (obligatoire)** |
+| `bouton.py` | Lecture du bouton-poussoir avec anti-rebond `ticks_ms()` | **Oui (obligatoire)** |
+| `horloge.py` | Connexion Wi-Fi NTP au démarrage et formatage de la date | **Oui (obligatoire)** |
+| `lcd.py` | Initialisation, formatage 4×16 et affichage sur l'OLED | **Oui (obligatoire)** |
+| `ssd1306.py` | Pilote MicroPython de l'écran OLED SSD1306 | **Oui (obligatoire)** |
+| `essais.py` | Tests unitaires séparés pour chaque module | Optionnel (pour tester) |
+| `config.py` | Profil de carte, broches, écran et paramètres Wi-Fi locaux | **Oui (obligatoire)** |
+| `config.example.py` | Modèle de configuration sans identifiants Wi-Fi | Non |
+
+---
+
+## 4. Configuration et téléversement sur l'ESP32
+
+### Téléversement sur le Nano
+
+Décompresse l’archive, ouvre le dossier dans VS Code et déconnecte le port dans Pymakr. Lance les commandes dans le terminal du Mac, depuis le dossier qui contient `main.py`. Si le port a changé, retrouve celui du Nano avec `mpremote connect list`.
+
+```bash
+source "$HOME/.venvs/final-platforme/bin/activate"
+mpremote connect /dev/cu.usbmodem101 fs cp bouton.py buzzer.py config.py dht11.py essais.py horloge.py lcd.py led.py main.py micro.py ssd1306.py :/
+```
+
+### Afficher la date actuelle à Laval
+
+Au démarrage, le Nano tente de régler son horloge interne par NTP si `WIFI_NOM` et `WIFI_MOT_DE_PASSE` sont renseignés dans `config.py`. Utilise un réseau 2,4 GHz qui a accès à Internet. La conversion de l’UTC vers Laval gère les changements d’heure. Si une tentative NTP échoue, une date déjà réglée reste utilisable.
+
+**Sans Wi-Fi**, règle l’horloge du Nano une fois depuis le Mac. Le préfixe `TZ=UTC` fait envoyer l’heure en UTC. La deuxième commande redémarre le programme.
+
+```bash
+TZ=UTC mpremote connect /dev/cu.usbmodem101 rtc --set &&
+mpremote connect /dev/cu.usbmodem101 reset
+```
+
+La carte affiche ensuite la date sans connexion au Mac tant qu’elle reste alimentée. Après une coupure complète, elle doit retrouver l’heure par NTP ou être réglée de nouveau par USB. Pour conserver l’heure après une coupure sans réseau, il faut une horloge externe avec pile.
+
+Si le terminal signale que `ntptime` est absent, installe-le depuis le Mac avec `mpremote connect /dev/cu.usbmodem101 mip install ntptime`. Garde `config.py` privé si des identifiants Wi-Fi y sont enregistrés.
+
+### Lancer les tests individuels (`essais.py`)
+Dans `essais.py`, choisis `ESSAI` parmi `"dht"`, `"micro"`, `"bouton"`, `"bleu"`, `"rouge"`, `"buzzer"` ou `"lcd"`, transfère `essais.py` et `config.py` sur l'ESP32, arrête `main.py` (`Ctrl + C`), puis exécute :
+```python
 exec(open("/essais.py").read())
-Valeur d’`ESSAI`	Résultat attendu
-"bouton"	La console affiche 0 → 1 → 0 quand on appuie puis relâche le bouton.
-"micro"	L’amplitude varie entre le silence, la voix et un bruit fort.
-"buzzer"	Un bip d’environ 300 ms.
-"dht"	Cinq relevés de température et d’humidité.
-"bleu"	La LED est éteinte, puis à 50 % et à 100 %.
-"lcd"	Le scan détecte l’OLED et l’écran affiche STATION METEO et TEST OLED OK.
+```
 
+### Calibrer le micro
 
-Pour tester l’intégration, lancez main.py, vérifiez l’affichage des mesures et appuyez sur le bouton pour voir le mode changer. Pour vérifier l’alerte en situation réelle, observez le buzzer en mode normal lorsque la température ou l’humidité franchit un seuil, puis passez en mode silencieux.
-Partager le code sur GitHub
-Fichier	Rôle	Dans Git
-main.py	Programme principal partagé	Oui
-essais.py	Tests individuels des modules	Oui
-lcd.py et ssd1306.py	Affichage OLED et pilote MicroPython	Oui
-config.example.py	Modèle des deux profils	Oui
-config.py	Broches et réglages propres à chaque carte	Ignoré par .gitignore
-.gitignore et README.md	Règles Git et documentation	Oui
+1. Mets un sonomètre et le micro côte à côte. Fais jouer un son stable, par exemple à 1 kHz. Choisis la pondération Z ou linéaire si le sonomètre la propose.
+2. Ouvre la console MicroPython, arrête la station avec **Ctrl+C**, puis lance `exec(open("micro.py").read())`. Note le **RMS de référence** affiché et la valeur du sonomètre pendant le même son.
+3. Entre le couple dans `config.py`. Par exemple, si tu as mesuré un RMS de 120,5 et un niveau de 70,0 dB SPL, utilise `CALIBRATION_BRUIT = (120.5, 70.0)`. Recopie `config.py` sur le Nano et redémarre.
+4. Compare les lectures à un deuxième niveau sonore. Le capteur analogique, son gain et sa réponse en fréquence limitent la précision hors des conditions de calibration. L’OLED affiche donc `dB est`.
 
+Sans mesure de référence, garde `CALIBRATION_BRUIT = None`. Les dBFS indiquent le niveau du signal par rapport à l’échelle de l’entrée analogique. Une entrée sans variation affiche `BRUIT: --`.
 
-Les modifications communes se font dans les fichiers suivis par Git. Chacun garde son config.py sur son ordinateur et sur son ESP32. Vérifiez que Git ignore le fichier local avec cette commande.
-git check-ignore -v config.py
-Si Git suivait déjà config.py, la ligne /config.py prend effet une fois le fichier retiré de l’index avec git rm --cached -- config.py. La copie locale est conservée. Documentation de gitignore
+### Vérifier les capteurs
+
+Au démarrage, vérifie que le scan affiche `0x3c` ou `0x3d`. Si le scan renvoie `[]`, vérifie l’alimentation de l’écran et les quatre connexions. La date et les mesures restent visibles dans la console. Si le DHT11 ne répond pas, vérifie sa connexion sur D2.
+
+---
+
+## 5. Fonctionnement, modes et seuils
+
+### Affichage sur l'écran OLED (4 lignes × 16 caractères)
+Exemple d'affichage :
+```text
+DATE: 08/12/2026
+T:23 C  H:45 %
+BR: 45.0 dB est
+MODE: NORMAL
+```
+En cas d'erreur de lecture du capteur DHT11, la ligne météo affiche `ERREUR DHT11`, le buzzer reste coupé par sécurité et le programme réessaie automatiquement toutes les **2 secondes** sans bloquer le reste du système.
+
+### Modes du bouton-poussoir
+Un appui sur le bouton (anti-rebond de `30 ms` avec `ticks_ms()`) fait basculer entre :
+- **Mode normal (`NORMAL` / `ALERTE`)** : affichage actif, LED RGB adaptée à la température, buzzer actif en cas de dépassement de seuil.
+- **Mode silencieux (`SILENCE` / `SIL ALERTE`)** : mêmes mesures et affichage de l'état d'alerte, mais **le buzzer reste muet**.
+
+### Seuils utilisés
+- **Alerte du buzzer** : `température >= 28 °C` **OU** `humidité > 65 %`.
+- **Dégradé progressif de la LED RGB (PWM)** :
+  - `0 °C` (ou moins) → **Bleu** (100 % bleu, 0 % rouge)
+  - `20 °C` → **Violet** (50 % bleu, 50 % rouge)
+  - `40 °C` (ou plus) → **Rouge** (0 % bleu, 100 % rouge)
+- **Mesure du bruit**. Valeur efficace (RMS) de 512 échantillons sur A0, après retrait de leur moyenne. Le bruit n’est pas mesuré pendant que le buzzer sonne.
+
+---
+
+## 6. Limites connues
+
+1. **Précision sonore**. Le micro fournit une estimation calibrée à un niveau de référence. Sa réponse en fréquence et sa saturation limitent la précision.
+2. **Horloge**. Un réglage Wi-Fi ou USB est requis après une perte complète d’alimentation.
+3. **Précision et cadence du DHT11** : le DHT11 mesure à ±2 °C et ±5 % HR environ, avec une limite matérielle d'une lecture toutes les 1 à 2 secondes.
+4. **Type de LED RGB** : le code suppose une LED à **anode commune** (`LED_ACTIVE_BAS = True`). Si tu utilises une LED à cathode commune, passe `LED_ACTIVE_BAS = False` en haut de `main.py`.
